@@ -31,6 +31,8 @@ export interface VideoItem {
   subtitleFile?: File | Blob; // Subtitle file reference
   subtitleText?: string;
   subtitleName?: string;
+  preferredAudioTrackId?: string;
+  preferredSubtitleTrackId?: string;
   audioTracks?: MediaAudioTrack[];
   subtitleTracks?: MediaSubtitleTrack[];
   duration: number; // in seconds

@@ -120,6 +120,7 @@ export default function VideoPlayer({
   const isUsingAltAudioRef = useRef<boolean>(false);
   const activeAltTrackOffsetRef = useRef<number>(0);
   const lastAltSyncSeekRef = useRef<number>(0);
+  const appliedAudioTrackIdRef = useRef<string>('');
 
   // Localized playback time state — updates at 60fps without forcing entire app tree re-renders
   const [internalCurrentTime, setInternalCurrentTime] = useState<number>(0);
@@ -310,6 +311,7 @@ export default function VideoPlayer({
     audioExtractAbortRef.current = null;
     isUsingAltAudioRef.current = false;
     activeAltTrackOffsetRef.current = 0;
+    appliedAudioTrackIdRef.current = '';
 
     if (userVideoRef?.current) {
       userVideoRef.current.muted = false;
@@ -332,7 +334,8 @@ export default function VideoPlayer({
     const trk = audioTracks.find(t => t.id === trackId);
     if (!trk) return;
 
-    if (onSelectAudioTrack) {
+    appliedAudioTrackIdRef.current = trackId;
+    if (onSelectAudioTrack && activeAudioTrackId !== trackId) {
       onSelectAudioTrack(trackId);
     }
 
@@ -483,6 +486,18 @@ export default function VideoPlayer({
     const nextTrack = audioTracks[nextIdx];
     switchAudioTrack(nextTrack.id);
   };
+
+  // Auto-activate non-default audio track when defaulted (e.g., English Track 2) or restored from IndexedDB
+  useEffect(() => {
+    if (!activeVideo?.id || !activeAudioTrackId || audioTracks.length <= 1) return;
+    if (appliedAudioTrackIdRef.current === activeAudioTrackId) return;
+    const trk = audioTracks.find(t => t.id === activeAudioTrackId);
+    if (trk && trk.index > 0) {
+      switchAudioTrack(activeAudioTrackId);
+    } else if (trk) {
+      appliedAudioTrackIdRef.current = activeAudioTrackId;
+    }
+  }, [activeVideo?.id, activeAudioTrackId, audioTracks]);
 
   // Handle scene bookmark saving
   const handleAddBookmarkInternal = () => {

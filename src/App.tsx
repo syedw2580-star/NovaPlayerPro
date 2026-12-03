@@ -88,6 +88,33 @@ export default function App() {
   // Raw HTML5 video node reference
   const userVideoRef = useRef<HTMLVideoElement | null>(null);
 
+  const isEnglishTrack = (t: { language?: string; label?: string }) => {
+    const lang = (t.language || '').toLowerCase().trim();
+    const lbl = (t.label || '').toLowerCase();
+    return (
+      lang === 'en' ||
+      lang === 'eng' ||
+      lang.startsWith('en-') ||
+      lang.startsWith('en_') ||
+      /\b(english|eng)\b/.test(lbl)
+    );
+  };
+
+  const persistVideoToDB = useCallback((video: VideoItem) => {
+    setVideos(prev => prev.map(v => (v.id === video.id ? { ...v, ...video } : v)));
+    saveVideoToDB({
+      id: video.id,
+      title: video.title,
+      fileBlob: video.file,
+      addedAt: video.addedAt,
+      category: video.category || 'Uploaded File',
+      subtitleText: video.subtitleText,
+      subtitleName: video.subtitleName,
+      preferredAudioTrackId: video.preferredAudioTrackId,
+      preferredSubtitleTrackId: video.preferredSubtitleTrackId
+    }).catch(e => console.error('IndexedDB video preference save error:', e));
+  }, []);
+
   const checkAndAutoLoadSubtitles = useCallback(async (video: VideoItem | null) => {
     // 1. Immediately flush all previous cues and tracks so no tracks ever leak across videos
     setCues([]);
@@ -117,13 +144,34 @@ export default function App() {
         const tracks = await extractAllMediaTracks(fileObj);
         if (controller.signal.aborted) return;
 
+        let needsPersist = false;
+
         if (tracks.audioTracks.length > 0) {
-          setAudioTracks(tracks.audioTracks);
-          setActiveAudioTrackId(tracks.audioTracks[0].id);
+          const savedAudio = video.preferredAudioTrackId
+            ? tracks.audioTracks.find(t => t.id === video.preferredAudioTrackId)
+            : undefined;
+          const enAudio = tracks.audioTracks.find(isEnglishTrack);
+          const chosenAudio = savedAudio || enAudio || tracks.audioTracks[0];
+
+          const normalizedAudioTracks = tracks.audioTracks.map(t => ({
+            ...t,
+            enabled: t.id === chosenAudio.id
+          }));
+          setAudioTracks(normalizedAudioTracks);
+          setActiveAudioTrackId(chosenAudio.id);
+
+          if (video.preferredAudioTrackId !== chosenAudio.id) {
+            video.preferredAudioTrackId = chosenAudio.id;
+            needsPersist = true;
+          }
         }
-        
+
+        const hasExternalSubFile = Boolean(
+          video.subtitleText && (!video.preferredSubtitleTrackId || video.preferredSubtitleTrackId === 'sub-ext')
+        );
+
         let allSubs = [...tracks.subtitleTracks];
-        if (video.subtitleText) {
+        if (hasExternalSubFile && video.subtitleText) {
           const extTrack: MediaSubtitleTrack = {
             id: 'sub-ext',
             index: 0,
@@ -137,24 +185,55 @@ export default function App() {
         }
         setSubtitleTracks(allSubs);
 
-        // Default subtitle track to English or external or Track 1 (VLC style)
-        if (video.subtitleText) {
+        if (video.preferredSubtitleTrackId === 'off') {
+          setActiveSubtitleTrackId('off');
+          setCues([]);
+          if (needsPersist) persistVideoToDB(video);
+          return;
+        }
+
+        if (hasExternalSubFile && video.subtitleText) {
           setActiveSubtitleTrackId('sub-ext');
           setCues(parseSubtitles(video.subtitleText));
           setIsExtractingSubtitles(false);
+          if (video.preferredSubtitleTrackId !== 'sub-ext') {
+            video.preferredSubtitleTrackId = 'sub-ext';
+            needsPersist = true;
+          }
+          if (needsPersist) persistVideoToDB(video);
           return;
-        } else if (allSubs.length > 0) {
+        }
+
+        if (allSubs.length > 0) {
           // Filter out binary bitmap subtitle tracks (like PGS / VobSub) which cannot be parsed as text
           const isBitmapTrack = (t: MediaSubtitleTrack) => {
             const codec = (t.codec || '').toUpperCase();
             const label = (t.label || '').toUpperCase();
             return codec.includes('HDMV') || codec.includes('PGS') || codec.includes('VOBSUB') || label.includes('PGS') || label.includes('VOBSUB');
           };
+
+          const savedSub = video.preferredSubtitleTrackId
+            ? allSubs.find(t => t.id === video.preferredSubtitleTrackId)
+            : undefined;
+
           const textSubs = allSubs.filter(t => !isBitmapTrack(t));
           const preferredPool = textSubs.length > 0 ? textSubs : allSubs;
-          const enSub = preferredPool.find(t => t.language?.toLowerCase().startsWith('en') || t.label?.toLowerCase().includes('english'));
-          const chosenSub = enSub || preferredPool[0];
+          const enSubs = preferredPool.filter(isEnglishTrack);
+          const standardEnSub = enSubs.find(t => !/\b(sdh|forced|cc|commentary)\b/i.test(t.label || ''));
+          const chosenSub = savedSub || standardEnSub || enSubs[0] || preferredPool[0];
+
           setActiveSubtitleTrackId(chosenSub.id);
+
+          // Fast path: if this exact track's SRT was already cached in IndexedDB, load it immediately
+          if (savedSub && video.subtitleText) {
+            const parsed = parseSubtitles(video.subtitleText);
+            chosenSub.cues = parsed;
+            chosenSub.srtText = video.subtitleText;
+            setCues(parsed);
+            if (needsPersist) persistVideoToDB(video);
+            return;
+          }
+
           if (chosenSub.number !== undefined && !isBitmapTrack(chosenSub)) {
             setIsExtractingSubtitles(true);
             const result = await extractEmbeddedSubtitleTrack(
@@ -178,14 +257,20 @@ export default function App() {
               setCues(result.cues);
               video.subtitleText = result.srtText;
               video.subtitleName = chosenSub.label;
+              video.preferredSubtitleTrackId = chosenSub.id;
+              needsPersist = true;
             } else {
               setCues([]);
             }
           } else {
             setCues([]);
           }
+
+          if (needsPersist) persistVideoToDB(video);
           return;
         }
+
+        if (needsPersist) persistVideoToDB(video);
       } catch (e) {
         setIsExtractingSubtitles(false);
         console.warn('Error extracting media tracks from file:', e);
@@ -197,7 +282,7 @@ export default function App() {
       setActiveSubtitleTrackId('sub-ext');
       return;
     }
-  }, []);
+  }, [persistVideoToDB]);
 
   const handleSelectAudioTrack = useCallback((trackId: string) => {
     setActiveAudioTrackId(trackId);
@@ -205,6 +290,11 @@ export default function App() {
       ...t,
       enabled: t.id === trackId
     })));
+
+    if (activeVideo) {
+      activeVideo.preferredAudioTrackId = trackId;
+      persistVideoToDB(activeVideo);
+    }
 
     // Apply native HTML5 audio track selection if supported
     if (userVideoRef.current) {
@@ -220,25 +310,38 @@ export default function App() {
         });
       }
     }
-  }, []);
+  }, [activeVideo, persistVideoToDB]);
 
   const handleSelectSubtitleTrack = useCallback(async (trackId: string) => {
     setActiveSubtitleTrackId(trackId);
 
+    if (activeVideo) {
+      activeVideo.preferredSubtitleTrackId = trackId;
+    }
+
     if (trackId === 'off' || !trackId) {
       setCues([]);
+      if (activeVideo) persistVideoToDB(activeVideo);
       return;
     }
 
     const selectedTrack = subtitleTracks.find(t => t.id === trackId);
     if (!selectedTrack) {
       setCues([]);
+      if (activeVideo) persistVideoToDB(activeVideo);
       return;
     }
 
     // 1. Instant Cache Hit: If already extracted once, switch in 0ms!
     if (selectedTrack.cues && selectedTrack.cues.length > 0) {
       setCues(selectedTrack.cues);
+      if (activeVideo) {
+        if (selectedTrack.srtText) {
+          activeVideo.subtitleText = selectedTrack.srtText;
+          activeVideo.subtitleName = selectedTrack.label;
+        }
+        persistVideoToDB(activeVideo);
+      }
       return;
     }
 
@@ -246,6 +349,11 @@ export default function App() {
       const parsed = parseSubtitles(selectedTrack.srtText);
       selectedTrack.cues = parsed;
       setCues(parsed);
+      if (activeVideo) {
+        activeVideo.subtitleText = selectedTrack.srtText;
+        activeVideo.subtitleName = selectedTrack.label;
+        persistVideoToDB(activeVideo);
+      }
       return;
     }
 
@@ -263,6 +371,7 @@ export default function App() {
       if (codec.includes('HDMV') || codec.includes('PGS') || codec.includes('VOBSUB') || label.includes('PGS') || label.includes('VOBSUB')) {
         setCues([]);
         setIsExtractingSubtitles(false);
+        persistVideoToDB(activeVideo);
         return;
       }
       try {
@@ -286,8 +395,12 @@ export default function App() {
           selectedTrack.cues = extracted.cues;
           selectedTrack.srtText = extracted.srtText;
           setCues(extracted.cues);
+          activeVideo.subtitleText = extracted.srtText;
+          activeVideo.subtitleName = selectedTrack.label;
+          persistVideoToDB(activeVideo);
         } else {
           setCues([]);
+          persistVideoToDB(activeVideo);
         }
       } catch (e) {
         setIsExtractingSubtitles(false);
@@ -295,7 +408,7 @@ export default function App() {
         setCues([]);
       }
     }
-  }, [subtitleTracks, activeVideo]);
+  }, [subtitleTracks, activeVideo, persistVideoToDB]);
 
   // Load custom values and storage arrays on mount
   useEffect(() => {
@@ -314,7 +427,9 @@ export default function App() {
               addedAt: dv.addedAt,
               category: dv.category || 'Uploaded File',
               subtitleText: dv.subtitleText,
-              subtitleName: dv.subtitleName
+              subtitleName: dv.subtitleName,
+              preferredAudioTrackId: dv.preferredAudioTrackId,
+              preferredSubtitleTrackId: dv.preferredSubtitleTrackId
             };
           });
 
@@ -487,7 +602,9 @@ export default function App() {
             addedAt: vid.addedAt,
             category: 'Uploaded File',
             subtitleText: vid.subtitleText,
-            subtitleName: vid.subtitleName
+            subtitleName: vid.subtitleName,
+            preferredAudioTrackId: vid.preferredAudioTrackId,
+            preferredSubtitleTrackId: vid.preferredSubtitleTrackId
           }).catch(e => console.error('Background IndexedDB save error:', e))
         ));
         // Yield to browser between chunks

@@ -13,6 +13,8 @@ export interface SavedVideo {
   category: string;
   subtitleText?: string;
   subtitleName?: string;
+  preferredAudioTrackId?: string;
+  preferredSubtitleTrackId?: string;
   url?: string;
 }
 
