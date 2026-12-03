@@ -12,6 +12,9 @@ export class AudioEngine {
 
   private ctx: AudioContext | null = null;
   private source: MediaElementAudioSourceNode | null = null;
+  private inputTarget: AudioNode | null = null;
+  private activeExternalAudio: HTMLAudioElement | null = null;
+  private externalSourceMap = new WeakMap<HTMLAudioElement, MediaElementAudioSourceNode>();
   private centerGainL: GainNode | null = null;
   private centerGainR: GainNode | null = null;
   private surroundGainL: GainNode | null = null;
@@ -149,6 +152,7 @@ export class AudioEngine {
         rearGainR.connect(merger, 0, 1);
 
         merger.connect(this.dialogueFilter);
+        this.inputTarget = splitter;
         isMultichannelRouted = true;
       } catch (downmixErr) {
         console.warn('Multichannel downmix setup fallback to stereo:', downmixErr);
@@ -156,6 +160,7 @@ export class AudioEngine {
 
       if (!isMultichannelRouted) {
         this.source.connect(this.dialogueFilter);
+        this.inputTarget = this.dialogueFilter;
       }
 
       this.dialogueFilter.connect(this.bassFilter);
@@ -169,6 +174,45 @@ export class AudioEngine {
       console.log('AudioEngine initialized with DSP pipeline (Smart Boost + EQ + Limiter).');
     } catch (e) {
       console.error('AudioEngine initialization failed:', e);
+    }
+  }
+
+  /**
+   * Routes an external <audio> element through the DSP pipeline (for alternate audio tracks)
+   * or restores the primary <video> element when null is passed.
+   */
+  public attachExternalAudio(audioEl: HTMLAudioElement | null) {
+    this.initialize();
+    if (!this.ctx || !this.inputTarget) return;
+
+    try {
+      if (this.activeExternalAudio) {
+        const prevExtSrc = this.externalSourceMap.get(this.activeExternalAudio);
+        if (prevExtSrc) {
+          try { prevExtSrc.disconnect(); } catch {}
+        }
+        this.activeExternalAudio = null;
+      }
+
+      if (this.source) {
+        try { this.source.disconnect(); } catch {}
+      }
+
+      if (audioEl) {
+        let extSrc = this.externalSourceMap.get(audioEl);
+        if (!extSrc) {
+          extSrc = this.ctx.createMediaElementSource(audioEl);
+          extSrc.channelCountMode = 'max';
+          extSrc.channelInterpretation = 'speakers';
+          this.externalSourceMap.set(audioEl, extSrc);
+        }
+        extSrc.connect(this.inputTarget);
+        this.activeExternalAudio = audioEl;
+      } else if (this.source) {
+        this.source.connect(this.inputTarget);
+      }
+    } catch (e) {
+      console.warn('AudioEngine attachExternalAudio warning:', e);
     }
   }
 

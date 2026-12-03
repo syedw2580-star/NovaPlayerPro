@@ -4,6 +4,7 @@ import { VideoItem, SubtitleCue, Bookmark, VideoStats, MediaAudioTrack, MediaSub
 import { AudioEngine } from '../utils/audioEngine';
 import { getYouTubeVideoId, getVimeoVideoId } from '../utils/urlHelpers';
 import { sanitizeSubtitleHtml } from '../utils/subtitleFormatter';
+import { extractEmbeddedAudioTrack, ExtractedAudioResult } from '../utils/embeddedAudioExtractor';
 import { useAudioEngine } from '../hooks/useAudioEngine';
 import { useFullscreen } from '../hooks/useFullscreen';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
@@ -113,6 +114,11 @@ export default function VideoPlayer({
   const containerRef = useRef<HTMLDivElement>(null);
   const progressContainerRef = useRef<HTMLDivElement>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const altAudioRef = useRef<HTMLAudioElement | null>(null);
+  const audioTrackCacheRef = useRef<Map<string, ExtractedAudioResult>>(new Map());
+  const audioExtractAbortRef = useRef<AbortController | null>(null);
+  const isUsingAltAudioRef = useRef<boolean>(false);
+  const activeAltTrackOffsetRef = useRef<number>(0);
 
   // Localized playback time state — updates at 60fps without forcing entire app tree re-renders
   const [internalCurrentTime, setInternalCurrentTime] = useState<number>(0);
@@ -297,36 +303,180 @@ export default function VideoPlayer({
     });
   };
 
+  // Cleanup extracted alternate audio tracks when switching videos
+  useEffect(() => {
+    audioExtractAbortRef.current?.abort();
+    audioExtractAbortRef.current = null;
+    isUsingAltAudioRef.current = false;
+    activeAltTrackOffsetRef.current = 0;
+
+    if (userVideoRef?.current) {
+      userVideoRef.current.muted = false;
+    }
+    if (altAudioRef.current) {
+      altAudioRef.current.pause();
+      altAudioRef.current.removeAttribute('src');
+      altAudioRef.current.load();
+    }
+    audioEngine?.attachExternalAudio(null);
+
+    audioTrackCacheRef.current.forEach((res) => {
+      try { URL.revokeObjectURL(res.blobUrl); } catch {}
+    });
+    audioTrackCacheRef.current.clear();
+  }, [activeVideo?.id]);
+
+  // Switch Audio Track (uses native audioTracks if supported, else client-side remuxed synced audio)
+  const switchAudioTrack = async (trackId: string) => {
+    const trk = audioTracks.find(t => t.id === trackId);
+    if (!trk) return;
+
+    if (onSelectAudioTrack) {
+      onSelectAudioTrack(trackId);
+    }
+
+    const videoEl = userVideoRef?.current as any;
+    if (!videoEl) return;
+
+    // 1. Native HTML5 audioTracks path (when supported by browser)
+    if (videoEl.audioTracks && videoEl.audioTracks.length > 1) {
+      isUsingAltAudioRef.current = false;
+      videoEl.muted = false;
+      if (altAudioRef.current) {
+        altAudioRef.current.pause();
+      }
+      audioEngine?.attachExternalAudio(null);
+      for (let i = 0; i < videoEl.audioTracks.length; i++) {
+        videoEl.audioTracks[i].enabled = (i === trk.index);
+      }
+      setRecoveryToast({
+        visible: true,
+        message: `🎧 Audio Track: ${trk.label}`,
+        timestamp: Date.now()
+      });
+      return;
+    }
+
+    // 2. Switching back to default primary track (index 0)
+    if (trk.index === 0) {
+      audioExtractAbortRef.current?.abort();
+      isUsingAltAudioRef.current = false;
+      activeAltTrackOffsetRef.current = 0;
+      if (altAudioRef.current) {
+        altAudioRef.current.pause();
+      }
+      videoEl.muted = false;
+      audioEngine?.attachExternalAudio(null);
+      setRecoveryToast({
+        visible: true,
+        message: `🎧 Audio Track: ${trk.label}`,
+        timestamp: Date.now()
+      });
+      return;
+    }
+
+    // 3. Secondary track fallback: extract & mux track in browser, then sync via <audio>
+    if (!activeVideo?.file) {
+      setRecoveryToast({
+        visible: true,
+        message: `⚠️ Browser does not support switching audio on this stream`,
+        timestamp: Date.now()
+      });
+      return;
+    }
+
+    const cacheKey = `${activeVideo.id}::${trackId}`;
+    let extracted = audioTrackCacheRef.current.get(cacheKey);
+
+    if (!extracted) {
+      audioExtractAbortRef.current?.abort();
+      const controller = new AbortController();
+      audioExtractAbortRef.current = controller;
+
+      setRecoveryToast({
+        visible: true,
+        message: `⏳ Loading Audio: ${trk.label} (0%)...`,
+        timestamp: Date.now()
+      });
+
+      try {
+        extracted = await extractEmbeddedAudioTrack(
+          activeVideo.file,
+          trackId,
+          controller.signal,
+            (pct) => {
+              setRecoveryToast({
+                visible: true,
+                message: `⏳ Loading Audio: ${trk.label} (${pct}%)...`,
+                timestamp: Date.now()
+              });
+            },
+            activeVideo.title
+          );
+        if (controller.signal.aborted) return;
+        audioTrackCacheRef.current.set(cacheKey, extracted);
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
+        console.error('Audio track extraction failed:', err);
+        setRecoveryToast({
+          visible: true,
+          message: `⚠️ ${err?.message || 'Failed to switch audio track'}`,
+          timestamp: Date.now()
+        });
+        // Revert selection back to active track 1 so UI reflects actual audio
+        if (audioTracks[0] && onSelectAudioTrack) {
+          onSelectAudioTrack(audioTracks[0].id);
+        }
+        return;
+      }
+    }
+
+    const altAudio = altAudioRef.current;
+    if (!altAudio) return;
+
+    activeAltTrackOffsetRef.current = extracted.startOffsetSec;
+    isUsingAltAudioRef.current = true;
+
+    const targetTime = Math.max(0, (videoEl.currentTime || 0) - extracted.startOffsetSec);
+
+    const activateAltPlayback = () => {
+      altAudio.playbackRate = videoEl.playbackRate || 1;
+      altAudio.currentTime = targetTime;
+      videoEl.muted = true;
+      const engine = audioEngine || AudioEngine.getOrCreate(videoEl);
+      engine.initialize();
+      engine.resume();
+      engine.attachExternalAudio(altAudio);
+      if (!videoEl.paused) {
+        altAudio.play().catch(console.warn);
+      }
+      setRecoveryToast({
+        visible: true,
+        message: `🎧 Audio Track: ${trk.label}`,
+        timestamp: Date.now()
+      });
+    };
+
+    if (altAudio.src !== extracted.blobUrl) {
+      altAudio.src = extracted.blobUrl;
+      altAudio.onloadedmetadata = () => {
+        altAudio.onloadedmetadata = null;
+        activateAltPlayback();
+      };
+      altAudio.load();
+    } else {
+      activateAltPlayback();
+    }
+  };
+
   // Cycle Audio Tracks (hotkey 'B')
   const cycleAudioTrack = () => {
     if (!audioTracks || audioTracks.length <= 1) return;
     const currentIdx = audioTracks.findIndex(t => t.id === activeAudioTrackId);
     const nextIdx = (currentIdx + 1) % audioTracks.length;
     const nextTrack = audioTracks[nextIdx];
-
-    if (onSelectAudioTrack) {
-      onSelectAudioTrack(nextTrack.id);
-    }
-
-    setRecoveryToast({
-      visible: true,
-      message: `🎧 Audio: ${nextTrack.label}`,
-      timestamp: Date.now()
-    });
+    switchAudioTrack(nextTrack.id);
   };
-
-  // Switch HTML5 audio tracks when activeAudioTrackId changes
-  useEffect(() => {
-    if (!userVideoRef?.current || !activeAudioTrackId) return;
-    const videoEl = userVideoRef.current as any;
-    if (videoEl.audioTracks && videoEl.audioTracks.length > 0) {
-      const selectedTrk = audioTracks.find(t => t.id === activeAudioTrackId);
-      const targetIdx = selectedTrk ? selectedTrk.index : 0;
-      for (let i = 0; i < videoEl.audioTracks.length; i++) {
-        videoEl.audioTracks[i].enabled = (i === targetIdx);
-      }
-    }
-  }, [activeAudioTrackId, audioTracks, userVideoRef]);
 
   // Handle scene bookmark saving
   const handleAddBookmarkInternal = () => {
@@ -1199,20 +1349,56 @@ export default function VideoPlayer({
                 clearWatchdog();
                 audioEngine?.resume();
                 audioEngine?.resync();
+                if (isUsingAltAudioRef.current && altAudioRef.current && userVideoRef.current) {
+                  const target = Math.max(0, userVideoRef.current.currentTime - activeAltTrackOffsetRef.current);
+                  if (Math.abs(altAudioRef.current.currentTime - target) > 0.1) {
+                    altAudioRef.current.currentTime = target;
+                  }
+                  altAudioRef.current.playbackRate = userVideoRef.current.playbackRate || 1;
+                  altAudioRef.current.play().catch(() => {});
+                }
               }}
               onPlaying={() => {
                 clearWatchdog();
                 audioEngine?.resync();
+                if (isUsingAltAudioRef.current && altAudioRef.current && userVideoRef.current) {
+                  const target = Math.max(0, userVideoRef.current.currentTime - activeAltTrackOffsetRef.current);
+                  if (Math.abs(altAudioRef.current.currentTime - target) > 0.1) {
+                    altAudioRef.current.currentTime = target;
+                  }
+                  altAudioRef.current.play().catch(() => {});
+                }
               }}
               onPause={() => {
                 setIsPlaying(false);
                 clearWatchdog();
+                if (isUsingAltAudioRef.current && altAudioRef.current) {
+                  altAudioRef.current.pause();
+                }
               }}
               onEnded={() => {
                 setIsPlaying(false);
                 clearWatchdog();
+                if (isUsingAltAudioRef.current && altAudioRef.current) {
+                  altAudioRef.current.pause();
+                }
               }}
-              onWaiting={startStallWatchdog}
+              onWaiting={() => {
+                startStallWatchdog();
+                if (isUsingAltAudioRef.current && altAudioRef.current) {
+                  altAudioRef.current.pause();
+                }
+              }}
+              onSeeked={() => {
+                if (isUsingAltAudioRef.current && altAudioRef.current && userVideoRef.current) {
+                  altAudioRef.current.currentTime = Math.max(0, userVideoRef.current.currentTime - activeAltTrackOffsetRef.current);
+                }
+              }}
+              onRateChange={() => {
+                if (isUsingAltAudioRef.current && altAudioRef.current && userVideoRef.current) {
+                  altAudioRef.current.playbackRate = userVideoRef.current.playbackRate || 1;
+                }
+              }}
               onStalled={startStallWatchdog}
               onError={handleVideoError}
               onCanPlay={() => {
@@ -1230,6 +1416,12 @@ export default function VideoPlayer({
               onTimeUpdate={() => {
                 clearWatchdog();
                 handleTimeUpdate();
+                if (isUsingAltAudioRef.current && altAudioRef.current && userVideoRef.current && !userVideoRef.current.paused) {
+                  const expected = Math.max(0, userVideoRef.current.currentTime - activeAltTrackOffsetRef.current);
+                  if (Math.abs(altAudioRef.current.currentTime - expected) > 0.12) {
+                    altAudioRef.current.currentTime = expected;
+                  }
+                }
               }}
               onProgress={handleProgress}
               onLoadedMetadata={handleLoadedMetadata}
@@ -1238,6 +1430,7 @@ export default function VideoPlayer({
               playsInline
             />
           )}
+          <audio ref={altAudioRef} preload="auto" className="hidden" />
         </div>
       ) : (
         <div id="no-video-loaded-card" className="flex flex-col items-center justify-center space-y-3.5 p-6 text-center max-w-sm">
@@ -1542,16 +1735,7 @@ export default function VideoPlayer({
                     id="audio-track-selector"
                     value={activeAudioTrackId}
                     onChange={(e) => {
-                      const newId = e.target.value;
-                      if (onSelectAudioTrack) onSelectAudioTrack(newId);
-                      const trk = audioTracks.find(t => t.id === newId);
-                      if (trk) {
-                        setRecoveryToast({
-                          visible: true,
-                          message: `🎧 Audio Track: ${trk.label}`,
-                          timestamp: Date.now()
-                        });
-                      }
+                      switchAudioTrack(e.target.value);
                     }}
                     className="bg-transparent text-white text-[10px] font-semibold focus:outline-none cursor-pointer font-mono max-w-[90px] sm:max-w-[130px] md:max-w-[170px] truncate"
                   >
