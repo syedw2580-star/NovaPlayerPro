@@ -1017,8 +1017,14 @@ export async function extractEmbeddedAudioTrack(
   onProgress?: (percent: number) => void,
   fileName?: string
 ): Promise<ExtractedAudioResult> {
-  const name = (fileName || (file as File).name || '').toLowerCase();
-  const isMKV = name.endsWith('.mkv') || name.endsWith('.webm');
+  const name = ((file as File).name || fileName || '').toLowerCase();
+  let isMKV = trackId.startsWith('audio-mkv-') || name.endsWith('.mkv') || name.endsWith('.webm');
+  if (!isMKV && !trackId.startsWith('audio-mp4-') && file.size >= 4) {
+    const magic = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+    if (magic[0] === 0x1A && magic[1] === 0x45 && magic[2] === 0xDF && magic[3] === 0xA3) {
+      isMKV = true;
+    }
+  }
 
   if (isMKV) {
     const match = trackId.match(/audio-mkv-(\d+)/);
