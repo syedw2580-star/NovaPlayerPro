@@ -119,6 +119,7 @@ export default function VideoPlayer({
   const audioExtractAbortRef = useRef<AbortController | null>(null);
   const isUsingAltAudioRef = useRef<boolean>(false);
   const activeAltTrackOffsetRef = useRef<number>(0);
+  const lastAltSyncSeekRef = useRef<number>(0);
 
   // Localized playback time state — updates at 60fps without forcing entire app tree re-renders
   const [internalCurrentTime, setInternalCurrentTime] = useState<number>(0);
@@ -385,6 +386,11 @@ export default function VideoPlayer({
       return;
     }
 
+    // Unlock AudioContext synchronously during user gesture before async extraction
+    const preEngine = audioEngine || AudioEngine.getOrCreate(videoEl);
+    preEngine.initialize();
+    preEngine.resume();
+
     const cacheKey = `${activeVideo.id}::${trackId}`;
     let extracted = audioTrackCacheRef.current.get(cacheKey);
 
@@ -437,11 +443,11 @@ export default function VideoPlayer({
     activeAltTrackOffsetRef.current = extracted.startOffsetSec;
     isUsingAltAudioRef.current = true;
 
-    const targetTime = Math.max(0, (videoEl.currentTime || 0) - extracted.startOffsetSec);
-
     const activateAltPlayback = () => {
+      const latestTarget = Math.max(0, (videoEl.currentTime || 0) - extracted.startOffsetSec);
       altAudio.playbackRate = videoEl.playbackRate || 1;
-      altAudio.currentTime = targetTime;
+      lastAltSyncSeekRef.current = performance.now();
+      altAudio.currentTime = latestTarget;
       videoEl.muted = true;
       const engine = audioEngine || AudioEngine.getOrCreate(videoEl);
       engine.initialize();
@@ -1351,7 +1357,8 @@ export default function VideoPlayer({
                 audioEngine?.resync();
                 if (isUsingAltAudioRef.current && altAudioRef.current && userVideoRef.current) {
                   const target = Math.max(0, userVideoRef.current.currentTime - activeAltTrackOffsetRef.current);
-                  if (Math.abs(altAudioRef.current.currentTime - target) > 0.1) {
+                  if (!altAudioRef.current.seeking && Math.abs(altAudioRef.current.currentTime - target) > 0.25) {
+                    lastAltSyncSeekRef.current = performance.now();
                     altAudioRef.current.currentTime = target;
                   }
                   altAudioRef.current.playbackRate = userVideoRef.current.playbackRate || 1;
@@ -1363,7 +1370,8 @@ export default function VideoPlayer({
                 audioEngine?.resync();
                 if (isUsingAltAudioRef.current && altAudioRef.current && userVideoRef.current) {
                   const target = Math.max(0, userVideoRef.current.currentTime - activeAltTrackOffsetRef.current);
-                  if (Math.abs(altAudioRef.current.currentTime - target) > 0.1) {
+                  if (!altAudioRef.current.seeking && Math.abs(altAudioRef.current.currentTime - target) > 0.25) {
+                    lastAltSyncSeekRef.current = performance.now();
                     altAudioRef.current.currentTime = target;
                   }
                   altAudioRef.current.play().catch(() => {});
@@ -1391,6 +1399,7 @@ export default function VideoPlayer({
               }}
               onSeeked={() => {
                 if (isUsingAltAudioRef.current && altAudioRef.current && userVideoRef.current) {
+                  lastAltSyncSeekRef.current = performance.now();
                   altAudioRef.current.currentTime = Math.max(0, userVideoRef.current.currentTime - activeAltTrackOffsetRef.current);
                 }
               }}
@@ -1416,9 +1425,17 @@ export default function VideoPlayer({
               onTimeUpdate={() => {
                 clearWatchdog();
                 handleTimeUpdate();
-                if (isUsingAltAudioRef.current && altAudioRef.current && userVideoRef.current && !userVideoRef.current.paused) {
+                if (
+                  isUsingAltAudioRef.current &&
+                  altAudioRef.current &&
+                  userVideoRef.current &&
+                  !userVideoRef.current.paused &&
+                  !altAudioRef.current.seeking &&
+                  performance.now() - lastAltSyncSeekRef.current > 1500
+                ) {
                   const expected = Math.max(0, userVideoRef.current.currentTime - activeAltTrackOffsetRef.current);
-                  if (Math.abs(altAudioRef.current.currentTime - expected) > 0.12) {
+                  if (Math.abs(altAudioRef.current.currentTime - expected) > 0.30) {
+                    lastAltSyncSeekRef.current = performance.now();
                     altAudioRef.current.currentTime = expected;
                   }
                 }
