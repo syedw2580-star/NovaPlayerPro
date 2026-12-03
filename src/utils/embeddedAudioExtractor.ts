@@ -658,86 +658,101 @@ async function extractMKVAudioTrack(
     const sz = readVint(buffer, offset + el.length);
     if (!sz) { offset++; continue; }
 
-    const dataOffset = offset + el.length + sz.length;
+    const headerLen = el.length + sz.length;
 
     // Enter Segment (0x18538067) and Cluster (0x1F43B675)
     if (el.id === 0x18538067 || el.id === 0x1F43B675) {
-      offset = dataOffset;
+      offset += headerLen;
       continue;
     }
 
     // 0xE7 = Cluster Timecode
     if (el.id === 0xE7) {
-      if (!(await ensureBytes(sz.value + (dataOffset - offset)))) break;
+      if (!(await ensureBytes(sz.value + headerLen))) break;
+      const curData = offset + headerLen;
       let tc = 0;
       for (let i = 0; i < Math.min(sz.value, 8); i++) {
-        tc = (tc * 256) + buffer[dataOffset + i];
+        tc = (tc * 256) + buffer[curData + i];
       }
       clusterTime = tc;
-      offset = dataOffset + sz.value;
+      offset = curData + sz.value;
       continue;
     }
 
     // 0xA3 = SimpleBlock
     if (el.id === 0xA3) {
-      if (await ensureBytes(Math.min(sz.value, 16) + (dataOffset - offset))) {
-        const tNum = readVint(buffer, dataOffset);
+      if (await ensureBytes(Math.min(sz.value, 16) + headerLen)) {
+        const curData = offset + headerLen;
+        const tNum = readVint(buffer, curData);
         if (tNum && tNum.value === targetTrackNumber) {
-          if (await ensureBytes(sz.value + (dataOffset - offset))) {
-            const p = dataOffset + tNum.length;
+          if (await ensureBytes(sz.value + headerLen)) {
+            const freshData = offset + headerLen;
+            const p = freshData + tNum.length;
             const dv = new DataView(buffer.buffer, buffer.byteOffset + p, 2);
             const relTc = dv.getInt16(0, false);
             const flags = buffer[p + 2];
             const tsMs = (clusterTime + relTc) * tickToMs;
             if (firstTsMs === null) firstTsMs = tsMs;
             lastTsMs = tsMs;
-            const unpacked = unpackMKVLacedFrames(buffer, p + 3, dataOffset + sz.value, flags);
+            const unpacked = unpackMKVLacedFrames(buffer, p + 3, freshData + sz.value, flags);
             for (const f of unpacked) frames.push(f);
           }
         }
       }
-      offset = dataOffset + sz.value;
+      offset = offset + headerLen + sz.value;
+      if (offset > bytesInBuffer) {
+        bufferStartFilePos += offset;
+        bytesInBuffer = 0;
+        offset = 0;
+      }
       continue;
     }
 
     // 0xA0 = BlockGroup
     if (el.id === 0xA0) {
-      if (await ensureBytes(Math.min(sz.value, 32) + (dataOffset - offset))) {
+      if (await ensureBytes(Math.min(sz.value, 32) + headerLen)) {
+        const curData = offset + headerLen;
         // Peek inside BlockGroup for Block (0xA1)
-        const subEl = readElementId(buffer, dataOffset);
+        const subEl = readElementId(buffer, curData);
         if (subEl && subEl.id === 0xA1) {
-          const subSz = readVint(buffer, dataOffset + subEl.length);
+          const subSz = readVint(buffer, curData + subEl.length);
           if (subSz) {
-            const subData = dataOffset + subEl.length + subSz.length;
-            const tNum = readVint(buffer, subData);
+            const subHeaderLen = subEl.length + subSz.length;
+            const tNum = readVint(buffer, curData + subHeaderLen);
             if (tNum && tNum.value === targetTrackNumber) {
-              if (await ensureBytes(sz.value + (dataOffset - offset))) {
-                const p = subData + tNum.length;
+              if (await ensureBytes(sz.value + headerLen)) {
+                const freshSubData = offset + headerLen + subHeaderLen;
+                const p = freshSubData + tNum.length;
                 const dv = new DataView(buffer.buffer, buffer.byteOffset + p, 2);
                 const relTc = dv.getInt16(0, false);
                 const flags = buffer[p + 2];
                 const tsMs = (clusterTime + relTc) * tickToMs;
                 if (firstTsMs === null) firstTsMs = tsMs;
                 lastTsMs = tsMs;
-                const unpacked = unpackMKVLacedFrames(buffer, p + 3, subData + subSz.value, flags);
+                const unpacked = unpackMKVLacedFrames(buffer, p + 3, freshSubData + subSz.value, flags);
                 for (const f of unpacked) frames.push(f);
               }
             }
           }
         }
       }
-      offset = dataOffset + sz.value;
+      offset = offset + headerLen + sz.value;
+      if (offset > bytesInBuffer) {
+        bufferStartFilePos += offset;
+        bytesInBuffer = 0;
+        offset = 0;
+      }
       continue;
     }
 
     // Skip all non-Cluster, non-Segment elements (or jump past large payloads)
-    const absNext = bufferStartFilePos + dataOffset + sz.value;
+    const absNext = bufferStartFilePos + offset + headerLen + sz.value;
     if (absNext > bufferStartFilePos + bytesInBuffer && sz.value > CHUNK_SIZE / 2) {
       bufferStartFilePos = absNext;
       bytesInBuffer = 0;
       offset = 0;
     } else {
-      offset = dataOffset + sz.value;
+      offset = offset + headerLen + sz.value;
     }
   }
 

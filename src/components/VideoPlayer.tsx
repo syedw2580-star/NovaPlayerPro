@@ -1462,7 +1462,25 @@ export default function VideoPlayer({
               playsInline
             />
           )}
-          <audio ref={altAudioRef} preload="auto" className="hidden" />
+          <audio
+            ref={altAudioRef}
+            preload="auto"
+            className="hidden"
+            onError={() => {
+              const errMsg = altAudioRef.current?.error?.message || 'Audio track decode error';
+              console.error('Alt audio playback error:', errMsg);
+              if (isUsingAltAudioRef.current) {
+                isUsingAltAudioRef.current = false;
+                if (userVideoRef.current) userVideoRef.current.muted = false;
+                audioEngine?.attachExternalAudio(null);
+                setRecoveryToast({
+                  visible: true,
+                  message: `⚠️ Alternate audio failed to decode (${errMsg})`,
+                  timestamp: Date.now()
+                });
+              }
+            }}
+          />
         </div>
       ) : (
         <div id="no-video-loaded-card" className="flex flex-col items-center justify-center space-y-3.5 p-6 text-center max-w-sm">
