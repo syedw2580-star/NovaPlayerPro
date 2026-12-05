@@ -93,7 +93,7 @@ src/
 - React 19, TypeScript 5.8, Vite 8 (`vite-plugin-singlefile`)
 - Tailwind CSS v4, Lucide icons, Motion
 - `hls.js`, Web Audio API, IndexedDB
-- Hosted on Firebase Hosting
+- Its Hosted on Firebase Hosting
 
 ## License
 
