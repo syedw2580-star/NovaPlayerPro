@@ -1,103 +1,100 @@
-# 🎬 Nova Player Pro
+# Nova Player Pro
 
-<div align="center">
+A browser-based video player built with React, TypeScript, and the Web Audio API. Designed for watching local MKV/MP4 files and network streams without needing to install a desktop player.
 
-![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![React](https://img.shields.io/badge/React-19.0-61dafb.svg)
-![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178c6.svg)
-![TailwindCSS](https://img.shields.io/badge/TailwindCSS-4.1-38bdf8.svg)
-![Firebase](https://img.shields.io/badge/Firebase-Hosting-ffca28.svg)
+Live site: [nova-player-pro.web.app](https://nova-player-pro.web.app)
 
-### 🚀 **[Live Demo: nova-player-pro.web.app](https://nova-player-pro.web.app)**
+## What It Does
 
-*A powerhouse cinema web video player with VLC-style multi-track extraction, live HLS streaming, 300% Web Audio booster, 10-band equalizer, and YouTube/Vimeo stream integration.*
+- **Multi-track MKV & MP4 parsing in the browser**: Reads EBML (Matroska/WebM) and ISO BMFF (MP4/MOV/M4V) headers client-side to list embedded audio and subtitle tracks.
+- **Audio track switching (even in Chrome/Edge)**: Browsers like Chrome and Edge don't expose `HTMLVideoElement.audioTracks` by default. When you switch to a secondary audio track (AAC, Opus, MP3, or FLAC), the player extracts and remuxes that track in the browser and plays it in sync through the same audio pipeline. Defaults to English when available.
+- **Subtitle workspace**: Extracts embedded text subtitles (`SRT`, `ASS`/`SSA`, `WebVTT`, `tx3g`), auto-selects English, and lets you load external `.srt`/`.vtt`/`.ass` files. Includes timing sync (`±0.1s` / `±1.0s`), search across cues, inline cue injection/editing, and skips unextractable bitmap tracks (PGS/VobSub) without crashing.
+- **Web Audio DSP**: Gain boost up to 300% with a compressor/soft-limiter stage, 5.1/7.1-to-stereo downmixing, EQ presets (Flat, Bass, Vocal, Cinema, Treble, Dialogue), dialogue presence boost, and audio delay adjustment.
+- **Streams & URLs**: Plays `.m3u8` HLS streams via `hls.js`, direct video URLs, and YouTube/Vimeo links.
+- **Playback tools**: A-B loop, playback speed, video filter presets (Cinema, HDR, Cyberpunk, Noir, Vintage, Night Vision), 3D modes, scene bookmarks, and custom playlists.
+- **Local persistence**: Uses IndexedDB to keep uploaded files, playlists, bookmarks, and your last selected audio/subtitle tracks across refreshes.
 
-</div>
+## Running Locally
 
----
+Requires Node.js 18+.
 
-## ✨ Features
+```bash
+git clone https://github.com/syedw2580-star/NovaPlayerPro.git
+cd NovaPlayerPro
+npm install
+npm run dev
+```
 
-- 🎧 **VLC-Style Multi-Track Engine**: Automatically demuxes and switches between **50+ embedded audio and subtitle tracks** inside uploaded MP4 and MKV files with cooperative async event-loop yielding and `AbortSignal` cancellation.
-- 📡 **Live HLS Stream Player**: Full `.m3u8` adaptive bitrate live streaming powered by `hls.js` with auto-reconnecting buffer recovery and a live status indicator.
-- 📺 **Universal URL Streaming**: Stream YouTube (`youtu.be`, `youtube.com`), Vimeo, and direct video URLs (`.mp4`, `.webm`, `.mkv`) with zero setup.
-- ⚡ **300% Smart Audio Booster & 10-Band EQ**: Web Audio API DSP pipeline with dynamic compander/limiter, transparent bypass toggling, and multichannel 5.1 downmixing with automatic stereo fallback.
-- 💬 **High-Performance Subtitle Engine**: $O(\log N)$ binary search cue resolution, instant search filter across thousands of dialogue lines, timing sync offsets (±0.1s / ±1.0s), and clean vector subtitle rendering.
-- 🎨 **Cinema FX Filter Engine**: Real-time GPU post-processing presets (Cinema, HDR, Cyberpunk, Noir, Vintage, Night Vision) with custom sliders.
-- 🛡️ **Frame Corruption Watchdog**: Automatically detects frozen or corrupted video frames and resumes playback seamlessly.
-- 💾 **Offline-First Persistence**: IndexedDB saves your uploaded media library, custom playlists, bookmarks, and playback positions across sessions.
+To build the standalone single-file bundle (`dist/index.html`):
 
----
+```bash
+npm run build
+```
 
-## 🚀 Quick Start
+You can also serve the built `dist/` folder directly with the included Python launcher (`http://localhost:4173`):
 
-### Option 1: Try Online (No Install)
-Visit the live deployment directly in your browser:  
-👉 **[https://nova-player-pro.web.app](https://nova-player-pro.web.app)**
-
----
-
-### Option 2: Run Locally
-
-1. **Clone the repository:**
-   ```bash
-   git clone https://github.com/syedw2580-star/NovaPlayerPro.git
-   cd NovaPlayerPro
-   ```
-
-2. **Install dependencies:**
-   ```bash
-   npm install
-   ```
-
-3. **Start the development server:**
-   ```bash
-   npm run dev
-   ```
-
-4. **Build the production single-file bundle:**
-   ```bash
-   npm run build
-   ```
-
----
-
-## 🐍 1-Click Python Launcher (Desktop)
-
-You can also run the player locally using the included Python launcher:
 ```bash
 python start_player.py
 ```
-*(Automatically serves `dist/` on `http://localhost:4173` and opens your default browser).*
 
----
+On Windows, double-clicking `start_player.bat` does the same thing.
 
-## 🎬 Universal Video Transcoder & Codec Optimizer (`universal_video.py`)
+## Keyboard Shortcuts
 
-Browsers natively support H.264 (AVC), WebM (VP8/VP9), and stereo AAC audio. If you load an MKV, AVI, MOV, or exotic video with codecs not natively decodable by browser hardware (e.g. non-standard video streams, unsupported multi-channel formats, or rare subtitle formats), you can run the included Python utility:
+| Key | Action |
+| --- | --- |
+| `Space` / `K` | Play / Pause |
+| `ArrowUp` / `ArrowDown` | Volume / Boost (`±10%`) |
+| `V` | Toggle 300% Boost |
+| `B` / `Shift+A` | Cycle audio track |
+| `S` | Cycle subtitle track |
+| `D` | Toggle dialogue boost |
+| `[` / `]` (or `G` / `H`) | Subtitle delay `±1.0s` (hold `Shift` for `±0.1s`) |
+| `Shift+J` / `Shift+L` | Audio delay `±0.1s` (hold `Ctrl` for `±1.0s`) |
+| `R` / `U` | Reset audio & subtitle delay |
+| `A` / `B` / `C` | Set loop A / Set loop B / Clear loop |
+| `3` | Cycle 3D mode |
+| `Shift+?` | Toggle shortcuts modal |
+
+## Transcoding Helper (`universal_video.py`)
+
+Browsers can't hardware-decode every codec found in MKV/AVI files (for example certain 10-bit profiles or AC-3/DTS audio). If a file plays with a black screen or unsupported audio, `universal_video.py` can remux or transcode it to browser-compatible H.264 + AAC MP4 with embedded subtitles:
 
 ```bash
 python universal_video.py
 ```
 
-### ⚡ Key Features:
-- **Zero-Setup / Automatic Tool Downloader**: If FFmpeg/FFprobe are not installed on your system PATH, the script automatically downloads and unpacks standalone static binaries into `./tools/` on Windows, macOS, or Linux.
-- **Fast Lossless Remuxing**: If the video stream is already H.264 or compatible MP4, it performs a 0-second direct stream copy without re-encoding quality loss.
-- **Hardware-Friendly Transcoding**: Re-encodes incompatible video tracks to standard H.264 (8-bit yuv420p) and audio to high-fidelity AAC stereo (384k) downmixed for clear dialogue.
-- **Subtitle Stream Extraction**: Automatically converts and embeds SRT, ASS, SSA, and WebVTT subtitle tracks into standard MP4 `mov_text` streams.
+If `ffmpeg` and `ffprobe` aren't on your `PATH`, the script downloads static binaries into `./tools/`.
 
----
+## Project Layout
 
-## 🛠️ Tech Stack
+```text
+src/
+  App.tsx                          # Library state, track defaults, IndexedDB sync
+  components/
+    VideoPlayer.tsx                # Playback, synced alt-audio, overlays, controls
+    SubtitleManager.tsx            # Cue list, search, sync controls, raw SRT editor
+    CatalogueList.tsx              # Library, playlists, drag-and-drop upload
+    BookmarksTab.tsx               # Scene bookmarks
+  utils/
+    embeddedSubtitleExtractor.ts   # Streaming MKV (EBML) & MP4 subtitle/track parser
+    embeddedAudioExtractor.ts      # Client-side MKV/MP4 audio extractor & MP4 remuxer
+    audioEngine.ts                 # Web Audio API DSP graph (boost, EQ, downmix, delay)
+    subtitleParser.ts              # SRT / VTT / ASS parser
+    db.ts                          # IndexedDB wrapper
+  hooks/
+    useAudioEngine.ts
+    useKeyboardShortcuts.ts
+    useFullscreen.ts
+```
 
-- **Frontend**: React 19, TypeScript 5.8, Tailwind CSS v4, Lucide Icons
-- **Media Engines**: Web Audio API DSP (single-owner pipeline), `hls.js`, HTML5 Video
-- **Format Parsers**: Pure client-side binary Matroska (EBML) & MP4 (ISO BMFF / `moov` / `trak` / `stbl` / `tx3g`) demuxers
-- **Storage**: IndexedDB (Offline media catalogue & state persistence)
-- **Deployment**: Firebase Hosting & Google Cloud Platform
+## Tech Stack
 
----
+- React 19, TypeScript 5.8, Vite 8 (`vite-plugin-singlefile`)
+- Tailwind CSS v4, Lucide icons, Motion
+- `hls.js`, Web Audio API, IndexedDB
+- Hosted on Firebase Hosting
 
-## 📄 License
+## License
 
-This project is licensed under the [MIT License](LICENSE).
+[MIT](LICENSE)
