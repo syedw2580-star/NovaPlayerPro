@@ -501,27 +501,39 @@ export default function App() {
     }
   };
 
-  const handleSubtitlesUploaded = async (text: string, filename: string) => {
+  const handleSubtitlesUploaded = useCallback(async (text: string, filename: string) => {
+    if (extractionAbortControllerRef.current) {
+      extractionAbortControllerRef.current.abort();
+    }
+    setIsExtractingSubtitles(false);
+
     const parsed = parseSubtitles(text);
     setCues(parsed);
+
+    const extTrack: MediaSubtitleTrack = {
+      id: 'sub-ext',
+      index: 0,
+      label: filename || 'Custom Subtitle Track',
+      language: 'und',
+      isExternal: true,
+      cues: parsed,
+      srtText: text,
+      mode: 'showing'
+    };
+
+    setSubtitleTracks(prev => {
+      const rest = prev.filter(t => t.id !== 'sub-ext');
+      return [extTrack, ...rest];
+    });
+    setActiveSubtitleTrackId('sub-ext');
 
     if (activeVideo) {
       activeVideo.subtitleText = text;
       activeVideo.subtitleName = filename;
-
-      try {
-        const dbVideos = await getVideosFromDB();
-        const existing = dbVideos.find(v => v.id === activeVideo.id);
-        if (existing) {
-          existing.subtitleText = text;
-          existing.subtitleName = filename;
-          await saveVideoToDB(existing);
-        }
-      } catch (e) {
-        console.error('Error saving uploaded subtitles to IndexedDB:', e);
-      }
+      activeVideo.preferredSubtitleTrackId = 'sub-ext';
+      persistVideoToDB(activeVideo);
     }
-  };
+  }, [activeVideo, persistVideoToDB]);
 
   const handleAddMultipleLocalFiles = async (fileList: FileList | File[]) => {
     const filesArray = Array.from(fileList);
@@ -529,20 +541,41 @@ export default function App() {
 
     const videoExtensions = ['.mp4', '.mkv', '.webm', '.avi', '.mov', '.flv', '.wmv', '.m4v', '.ts', '.3gp', '.ogv'];
     const videoFiles: File[] = [];
+    const subtitleFiles: File[] = [];
     const subtitleFilesMap = new Map<string, File>();
+
+    const stripLangSuffix = (base: string) =>
+      base.replace(/\.(en|eng|english|es|spa|fr|fre|de|ger|ar|ara|it|ita|pt|ja|jpn|ko|kor|zh|chi|forced|sdh|cc)$/i, '').trim();
 
     for (const f of filesArray) {
       const lower = f.name.toLowerCase();
       const ext = f.name.includes('.') ? f.name.substring(f.name.lastIndexOf('.')).toLowerCase() : '';
       if (lower.endsWith('.srt') || lower.endsWith('.vtt') || lower.endsWith('.ass') || lower.endsWith('.ssa')) {
+        subtitleFiles.push(f);
         const base = f.name.replace(/\.[^/.]+$/, "").toLowerCase().trim();
         subtitleFilesMap.set(base, f);
+        const stripped = stripLangSuffix(base);
+        if (stripped && !subtitleFilesMap.has(stripped)) {
+          subtitleFilesMap.set(stripped, f);
+        }
       } else if (videoExtensions.includes(ext) || f.type.startsWith('video/')) {
         videoFiles.push(f);
       }
     }
 
-    if (videoFiles.length === 0) return;
+    // If user selected/dropped only a subtitle file while a video is active, attach it directly
+    if (videoFiles.length === 0) {
+      if (subtitleFiles.length === 1 && activeVideo) {
+        try {
+          const text = await subtitleFiles[0].text();
+          await handleSubtitlesUploaded(text, subtitleFiles[0].name);
+          setActiveTab('subtitles');
+        } catch (e) {
+          console.warn('Could not read uploaded subtitle file:', e);
+        }
+      }
+      return;
+    }
 
     // Process all video items instantly
     const newVidItems: VideoItem[] = [];
@@ -557,12 +590,15 @@ export default function App() {
       let subText: string | undefined = undefined;
       let subName: string | undefined = undefined;
 
-      // Auto-match subtitle file if present in the same folder / selection
-      if (subtitleFilesMap.has(normTitle)) {
+      // Auto-match subtitle file by name, or pair directly when 1 video + 1 custom sub are uploaded together
+      const matchedSub =
+        subtitleFilesMap.get(normTitle) ||
+        (videoFiles.length === 1 && subtitleFiles.length === 1 ? subtitleFiles[0] : undefined);
+
+      if (matchedSub) {
         try {
-          const subFile = subtitleFilesMap.get(normTitle)!;
-          subText = await subFile.text();
-          subName = subFile.name;
+          subText = await matchedSub.text();
+          subName = matchedSub.name;
         } catch (e) {
           console.warn('Could not read matched subtitle file:', e);
         }
@@ -577,7 +613,8 @@ export default function App() {
         addedAt: Date.now() + i,
         category: 'Uploaded File',
         subtitleText: subText,
-        subtitleName: subName
+        subtitleName: subName,
+        preferredSubtitleTrackId: subText ? 'sub-ext' : undefined
       });
     }
 
@@ -781,34 +818,16 @@ export default function App() {
     // Check if ONLY subtitle files were dropped on an active video
     const allSubtitles = Array.from(files).every((f: File) => {
       const name = f.name.toLowerCase();
-      return name.endsWith('.srt') || name.endsWith('.vtt');
+      return name.endsWith('.srt') || name.endsWith('.vtt') || name.endsWith('.ass') || name.endsWith('.ssa');
     });
 
-    if (allSubtitles && files.length === 1) {
+    if (allSubtitles && files.length === 1 && activeVideo) {
       const file = files[0];
       const reader = new FileReader();
       reader.onload = async (event) => {
         const content = event.target?.result as string;
-        const parsed = parseSubtitles(content);
-        setCues(parsed);
+        await handleSubtitlesUploaded(content, file.name);
         setActiveTab('subtitles'); // auto navigate to subtitle panel
-
-        if (activeVideo) {
-          activeVideo.subtitleText = content;
-          activeVideo.subtitleName = file.name;
-
-          try {
-            const dbVideos = await getVideosFromDB();
-            const existing = dbVideos.find(v => v.id === activeVideo.id);
-            if (existing) {
-              existing.subtitleText = content;
-              existing.subtitleName = file.name;
-              await saveVideoToDB(existing);
-            }
-          } catch (e) {
-            console.error('Error saving dropped subtitles to IndexedDB:', e);
-          }
-        }
       };
       reader.readAsText(file);
     } else {

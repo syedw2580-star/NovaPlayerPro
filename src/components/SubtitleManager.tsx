@@ -81,6 +81,7 @@ function SubtitleManager({
       setRawText(text);
     };
     reader.readAsText(file);
+    e.target.value = '';
   };
 
   const handleApplyRaw = () => {
